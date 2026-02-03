@@ -1,4 +1,7 @@
-"""Codebase Indexer Service - Extracts architecture and key files from projects."""
+"""Codebase Indexer Service - Extracts architecture and key files from projects.
+
+Enhanced to create embeddings for brain integration and key concept extraction.
+"""
 
 import json
 from pathlib import Path
@@ -8,11 +11,37 @@ from src.config import Settings
 from src.models.schemas import ProjectIndex
 
 
+class KeyConcept:
+    """A key concept extracted from the codebase for embedding."""
+
+    def __init__(self, name: str, description: str, source_file: str | None = None):
+        self.name = name
+        self.description = description
+        self.source_file = source_file
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "source_file": self.source_file,
+        }
+
+
 class IndexerService:
     """Service for indexing codebases to extract architecture patterns and key files."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self._embedding_service = None  # Lazy load to avoid circular imports
+        self._db = None  # Set when creating embeddings
+
+    def set_embedding_service(self, embedding_service: Any) -> None:
+        """Set the embedding service for creating embeddings."""
+        self._embedding_service = embedding_service
+
+    def set_db(self, db: Any) -> None:
+        """Set the database client for storing embeddings."""
+        self._db = db
 
     async def index_project(self, project_path: str) -> ProjectIndex:
         """Index a project directory to extract key information.
@@ -308,3 +337,154 @@ class IndexerService:
                     context_parts.append(f"### {file_path}\n```\n{content[:2000]}\n```")
 
         return "\n\n".join(context_parts)
+
+    def extract_key_concepts(self, path: Path, index: ProjectIndex) -> list[KeyConcept]:
+        """Extract key concepts from the project for embedding.
+
+        Key concepts include:
+        - Project name and description from README
+        - Tech stack components
+        - Architecture patterns
+        - Key file purposes
+        """
+        concepts = []
+
+        # Project overview from README
+        if index.readme_content:
+            # Extract first paragraph as project description
+            lines = index.readme_content.split("\n\n")
+            first_paragraph = lines[0] if lines else ""
+            concepts.append(KeyConcept(
+                name="project_overview",
+                description=first_paragraph[:500],
+                source_file="README.md",
+            ))
+
+        # Tech stack concepts
+        for tech in index.tech_stack:
+            concepts.append(KeyConcept(
+                name=f"tech_{tech.lower().replace('.', '_').replace(' ', '_')}",
+                description=f"This project uses {tech} as part of its technology stack.",
+            ))
+
+        # Architecture concepts
+        if index.architecture_notes:
+            concepts.append(KeyConcept(
+                name="architecture",
+                description=index.architecture_notes,
+            ))
+
+        # Key file concepts
+        for key_file in index.key_files[:10]:
+            # Infer purpose from file path
+            purpose = self._infer_file_purpose(key_file)
+            if purpose:
+                concepts.append(KeyConcept(
+                    name=f"file_{key_file.replace('/', '_').replace('.', '_')}",
+                    description=purpose,
+                    source_file=key_file,
+                ))
+
+        return concepts
+
+    def _infer_file_purpose(self, file_path: str) -> str | None:
+        """Infer the purpose of a file from its path."""
+        path_lower = file_path.lower()
+
+        if "main" in path_lower or "index" in path_lower or "app" in path_lower:
+            return f"{file_path} is the main entry point for the application."
+        if "api" in path_lower or "route" in path_lower:
+            return f"{file_path} defines API endpoints or routes."
+        if "service" in path_lower:
+            return f"{file_path} contains business logic services."
+        if "model" in path_lower or "schema" in path_lower:
+            return f"{file_path} defines data models or schemas."
+        if "config" in path_lower or "settings" in path_lower:
+            return f"{file_path} contains configuration settings."
+        if "test" in path_lower:
+            return f"{file_path} contains tests."
+        if "util" in path_lower or "helper" in path_lower:
+            return f"{file_path} contains utility functions."
+
+        return None
+
+    async def index_and_embed_project(
+        self,
+        org_id: str,
+        project_id: str,
+        project_path: str,
+    ) -> tuple[ProjectIndex, int]:
+        """Index a project and create embeddings for brain integration.
+
+        Args:
+            org_id: Organization ID
+            project_id: Project ID for reference
+            project_path: Path to the project
+
+        Returns:
+            Tuple of (ProjectIndex, number of embeddings created)
+        """
+        # Run standard indexing
+        index = await self.index_project(project_path)
+
+        # Extract key concepts
+        path = Path(project_path)
+        concepts = self.extract_key_concepts(path, index)
+
+        embeddings_created = 0
+
+        # Create embeddings if service is available
+        if self._embedding_service and self._db:
+            for concept in concepts:
+                try:
+                    # Create embedding
+                    embedding = await self._embedding_service.create_embedding(
+                        concept.description
+                    )
+
+                    # Store in database
+                    await self._db.store_embedding(
+                        org_id=org_id,
+                        source_type="codebase",
+                        source_id=project_id,
+                        content=f"{concept.name}: {concept.description}",
+                        embedding=embedding,
+                    )
+                    embeddings_created += 1
+                except Exception as e:
+                    print(f"[Indexer] Failed to create embedding for {concept.name}: {e}", flush=True)
+
+        return index, embeddings_created
+
+    async def get_project_keywords(self, project_path: str) -> list[str]:
+        """Extract keywords from a project for task matching.
+
+        Keywords include:
+        - Tech stack items
+        - Project name parts
+        - Key concepts
+        """
+        index = await self.index_project(project_path)
+        keywords = []
+
+        # Tech stack as keywords
+        keywords.extend([tech.lower() for tech in index.tech_stack])
+
+        # Project directory name
+        path = Path(project_path)
+        name_parts = path.name.lower().replace("-", " ").replace("_", " ").split()
+        keywords.extend(name_parts)
+
+        # Common patterns from README
+        if index.readme_content:
+            readme_lower = index.readme_content.lower()
+            # Look for common keywords
+            tech_keywords = [
+                "api", "backend", "frontend", "web", "app", "service",
+                "database", "auth", "dashboard", "admin", "mobile",
+            ]
+            for kw in tech_keywords:
+                if kw in readme_lower:
+                    keywords.append(kw)
+
+        return list(set(keywords))

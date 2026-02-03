@@ -3,7 +3,7 @@ name = "autonomous-codebase-engine"
 version = "0.1.0"
 description = "AI system that listens to dev meetings and autonomously prototypes code changes"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",

@@ -42,14 +42,17 @@ def create_app() -> FastAPI:
     )
 
     # Import and include routers
-    from src.api import projects, chunks, suggestions, executions, transcripts, websocket
+    from src.api import auth, brain, projects, chunks, suggestions, executions, transcripts, websocket, meetings
 
+    app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+    app.include_router(brain.router, prefix="/api/brain", tags=["brain"])
     app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
     app.include_router(chunks.router, prefix="/api/chunks", tags=["chunks"])
     app.include_router(suggestions.router, prefix="/api/suggestions", tags=["suggestions"])
     app.include_router(executions.router, prefix="/api/executions", tags=["executions"])
     app.include_router(transcripts.router, prefix="/api/transcripts", tags=["transcripts"])
     app.include_router(websocket.router, prefix="/ws", tags=["websocket"])
+    app.include_router(meetings.router, prefix="/api/meetings", tags=["meetings"])
 
     @app.get("/health")
     async def health_check() -> dict[str, str]:

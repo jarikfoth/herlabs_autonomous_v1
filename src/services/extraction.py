@@ -17,6 +17,7 @@ from src.models.schemas import (
     ConfidenceLevel,
     ChangeType,
 )
+from src.models.company_state import AttentionManifest
 
 
 # Code-focused extraction prompt
@@ -94,11 +95,16 @@ class ExtractionService:
         self.anthropic = AsyncAnthropic(api_key=settings.anthropic_api_key)
         self.model = "claude-3-5-haiku-20241022"
 
-    async def extract(self, transcript: str) -> ExtractionResult:
+    async def extract(
+        self,
+        transcript: str,
+        attention_manifest: AttentionManifest | None = None,
+    ) -> ExtractionResult:
         """Extract decisions, tasks, and entities from a transcript.
 
         Args:
             transcript: The meeting transcript text
+            attention_manifest: Optional attention manifest to guide extraction focus
 
         Returns:
             ExtractionResult with structured data
@@ -106,7 +112,7 @@ class ExtractionService:
         print(f"[Extraction] Processing transcript ({len(transcript)} chars)", flush=True)
 
         try:
-            extraction_data = await self._call_llm(transcript)
+            extraction_data = await self._call_llm(transcript, attention_manifest)
             result = self._parse_result(extraction_data)
             print(f"[Extraction] Found {len(result.decisions)} decisions, "
                   f"{len(result.tasks)} tasks", flush=True)
@@ -115,19 +121,31 @@ class ExtractionService:
             print(f"[Extraction] ERROR: {e}", flush=True)
             return ExtractionResult()
 
-    async def _call_llm(self, transcript: str) -> dict[str, Any]:
+    async def _call_llm(
+        self,
+        transcript: str,
+        attention_manifest: AttentionManifest | None = None,
+    ) -> dict[str, Any]:
         """Call Claude to extract information from transcript."""
         # Truncate if too long
         max_chars = 50000
         if len(transcript) > max_chars:
             transcript = transcript[:max_chars] + "\n\n[...transcript truncated...]"
 
+        # Build user prompt with attention manifest guidance
+        user_prompt = EXTRACTION_USER_PROMPT.format(transcript=transcript)
+
+        if attention_manifest:
+            attention_guidance = self._build_attention_guidance(attention_manifest)
+            if attention_guidance:
+                user_prompt = attention_guidance + "\n\n" + user_prompt
+
         response = await self.anthropic.messages.create(
             model=self.model,
             max_tokens=4096,
             system=EXTRACTION_SYSTEM_PROMPT,
             messages=[
-                {"role": "user", "content": EXTRACTION_USER_PROMPT.format(transcript=transcript)}
+                {"role": "user", "content": user_prompt}
             ],
         )
 
@@ -186,3 +204,27 @@ class ExtractionService:
             summary=data.get("summary", ""),
             key_points=data.get("key_points", []),
         )
+
+    def _build_attention_guidance(self, manifest: AttentionManifest) -> str:
+        """Build attention guidance section for the extraction prompt."""
+        parts = []
+
+        if manifest.watch_for:
+            parts.append(f"Pay special attention to these topics: {', '.join(manifest.watch_for)}")
+
+        if manifest.tracking_tensions:
+            parts.append(f"Watch for developments related to these tracked tensions: {', '.join(manifest.tracking_tensions)}")
+
+        if manifest.blind_spots:
+            parts.append(f"Try to clarify these unclear topics if mentioned: {', '.join(manifest.blind_spots)}")
+
+        if manifest.entities_of_interest:
+            parts.append(f"Note any mentions of: {', '.join(manifest.entities_of_interest)}")
+
+        if manifest.deprioritize:
+            parts.append(f"The following topics are already resolved/known, you can skip detailed extraction: {', '.join(manifest.deprioritize)}")
+
+        if not parts:
+            return ""
+
+        return "CURRENT FOCUS (from company intelligence):\n" + "\n".join(f"- {p}" for p in parts)

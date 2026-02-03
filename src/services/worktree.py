@@ -46,6 +46,36 @@ class WorktreeService:
             raise WorktreeError(f"Git command failed: {' '.join(cmd)}\n{result.stderr}")
         return result
 
+    def _ensure_has_commits(self, project: Path) -> str:
+        """Ensure the repo has at least one commit. Returns the base branch name."""
+        # Check if HEAD exists (repo has commits)
+        result = self._run_git(
+            ["rev-parse", "HEAD"],
+            project,
+            check=False,
+        )
+
+        if result.returncode != 0:
+            # No commits - create an initial commit
+            print(f"[Worktree] Empty repo detected, creating initial commit", flush=True)
+
+            # Create a README if nothing exists
+            readme = project / "README.md"
+            if not readme.exists():
+                readme.write_text("# Project\n\nInitialized by Autonomous Codebase Engine.\n")
+
+            # Stage and commit
+            self._run_git(["add", "-A"], project)
+            self._run_git(
+                ["commit", "-m", "Initial commit", "--allow-empty"],
+                project,
+            )
+            print(f"[Worktree] Created initial commit", flush=True)
+
+        # Get current branch name
+        result = self._run_git(["rev-parse", "--abbrev-ref", "HEAD"], project)
+        return result.stdout.strip()
+
     def create_worktree(
         self,
         project_path: str,
@@ -83,9 +113,8 @@ class WorktreeService:
             # Clean up existing worktree
             self.remove_worktree(project_path, suggestion_id)
 
-        # Get current branch to base off of
-        result = self._run_git(["rev-parse", "--abbrev-ref", "HEAD"], project)
-        base_branch = result.stdout.strip()
+        # Ensure repo has at least one commit and get base branch
+        base_branch = self._ensure_has_commits(project)
 
         # Create the worktree with a new branch
         try:

@@ -231,3 +231,212 @@ class SuggestionService:
             extraction_result=extraction_result,
             meeting_transcript=transcript,
         )
+
+    async def match_task_to_projects(
+        self,
+        org_id: str,
+        task_title: str,
+        task_description: str,
+    ) -> list[dict[str, Any]]:
+        """Find projects that match a task using embeddings and keywords.
+
+        Args:
+            org_id: Organization ID
+            task_title: Task title
+            task_description: Task description
+
+        Returns:
+            List of matching projects with confidence scores
+        """
+        matches = []
+
+        # Get linked projects for this org
+        project_links = await self.db.get_project_links(org_id=org_id)
+
+        if not project_links:
+            return matches
+
+        # Check keyword matches first (fast)
+        task_text = f"{task_title} {task_description}".lower()
+
+        for link in project_links:
+            if not link.get("auto_suggest", True):
+                continue
+
+            project = link.get("projects", {})
+            keywords = link.get("keywords", [])
+
+            # Keyword matching
+            keyword_score = 0
+            matched_keywords = []
+            for keyword in keywords:
+                if keyword.lower() in task_text:
+                    keyword_score += 1
+                    matched_keywords.append(keyword)
+
+            if keyword_score > 0:
+                confidence = min(0.5 + (keyword_score * 0.2), 0.9)
+                matches.append({
+                    "project_id": link["project_id"],
+                    "project_name": project.get("name", "Unknown"),
+                    "project_path": project.get("path", ""),
+                    "confidence": confidence,
+                    "match_type": "keyword",
+                    "matched_keywords": matched_keywords,
+                })
+
+        # Try embedding similarity for tasks without keyword matches
+        if not matches:
+            try:
+                task_embedding = await self.embedding_service.create_embedding(
+                    f"{task_title}: {task_description}"
+                )
+
+                similar = await self.db.vector_search(
+                    query_embedding=task_embedding,
+                    org_id=org_id,
+                    limit=5,
+                    threshold=0.7,
+                )
+
+                # Group by project
+                project_scores: dict[str, float] = {}
+                for result in similar:
+                    if result.get("source_type") == "codebase":
+                        project_id = result.get("source_id")
+                        similarity = result.get("similarity", 0)
+                        if project_id:
+                            current = project_scores.get(project_id, 0)
+                            project_scores[project_id] = max(current, similarity)
+
+                # Add to matches
+                for project_id, score in project_scores.items():
+                    project = await self.db.get_project(project_id)
+                    if project:
+                        matches.append({
+                            "project_id": project_id,
+                            "project_name": project.get("name", "Unknown"),
+                            "project_path": project.get("path", ""),
+                            "confidence": score,
+                            "match_type": "embedding",
+                        })
+
+            except Exception as e:
+                print(f"[Suggestion] Embedding match failed: {e}", flush=True)
+
+        # Sort by confidence
+        matches.sort(key=lambda m: m["confidence"], reverse=True)
+        return matches
+
+    async def generate_suggestion_with_brain_context(
+        self,
+        org_id: str,
+        project_id: str,
+        task_id: str | None,
+        extraction_result: ExtractionResult | None = None,
+        meeting_transcript: str | None = None,
+        brain_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Generate a suggestion enriched with brain context.
+
+        This method includes themes, tensions, and related decisions
+        from the organization brain to provide better context.
+        """
+        # Get project info
+        project = await self.db.get_project(project_id)
+        if not project:
+            print(f"[Suggestion] Project not found: {project_id}", flush=True)
+            return None
+
+        # Extract if needed
+        if extraction_result is None and meeting_transcript:
+            extraction_result = await self.extraction_service.extract(meeting_transcript)
+
+        if not extraction_result or not extraction_result.tasks:
+            print("[Suggestion] No actionable tasks found", flush=True)
+            return None
+
+        # Build enhanced context with brain data
+        org_context = await self._get_org_context(org_id)
+
+        # Add brain context if provided
+        if brain_context:
+            brain_context_str = self._format_brain_context(brain_context)
+            org_context = f"{org_context}\n\n{brain_context_str}"
+
+        project_context = await self._get_project_context(project)
+
+        # Generate suggestion
+        extraction_json = json.dumps({
+            "decisions": [
+                {"title": d.title, "summary": d.summary, "confidence": d.confidence.value}
+                for d in extraction_result.decisions
+            ],
+            "tasks": [
+                {"title": t.title, "description": t.description, "change_type": t.change_type.value}
+                for t in extraction_result.tasks
+            ],
+            "summary": extraction_result.summary,
+            "key_points": extraction_result.key_points,
+        }, indent=2)
+
+        suggestion_data = await self._generate_plan(
+            extraction_json=extraction_json,
+            org_context=org_context,
+            project_context=project_context,
+        )
+
+        if not suggestion_data:
+            return None
+
+        # Store in database with brain context
+        suggestion = await self.db.create_suggestion(
+            org_id=org_id,
+            project_id=project_id,
+            title=suggestion_data.get("title", "Untitled Suggestion"),
+            summary=suggestion_data.get("summary", ""),
+            plan=suggestion_data.get("plan", ""),
+            meeting_context=meeting_transcript[:2000] if meeting_transcript else None,
+            org_context=org_context[:2000] if org_context else None,
+            change_type=suggestion_data.get("change_type", "feature"),
+        )
+
+        # Update with task_id and brain_context if provided
+        if task_id or brain_context:
+            updates = {}
+            if task_id:
+                updates["task_id"] = task_id
+            if brain_context:
+                updates["brain_context"] = brain_context
+            if suggestion_data.get("affected_areas"):
+                updates["affected_areas"] = suggestion_data["affected_areas"]
+            if updates:
+                suggestion = await self.db.update_suggestion(suggestion["id"], **updates)
+
+        print(f"[Suggestion] Created suggestion with brain context: {suggestion['id']}", flush=True)
+        return suggestion
+
+    def _format_brain_context(self, brain_context: dict[str, Any]) -> str:
+        """Format brain context for inclusion in prompts."""
+        parts = ["## Brain Context (Organization Knowledge)\n"]
+
+        if brain_context.get("active_themes"):
+            parts.append("### Active Themes")
+            for theme in brain_context["active_themes"]:
+                parts.append(f"- **{theme.get('label', 'Unknown')}**: {theme.get('summary', '')}")
+
+        if brain_context.get("active_tensions"):
+            parts.append("\n### Active Tensions")
+            for tension in brain_context["active_tensions"]:
+                parts.append(f"- [{tension.get('severity', 'unknown')}] {tension.get('description', '')}")
+
+        if brain_context.get("trajectory"):
+            traj = brain_context["trajectory"]
+            parts.append(f"\n### Company Direction: {traj.get('direction', 'uncertain')}")
+            if traj.get("summary"):
+                parts.append(f"   {traj['summary']}")
+
+        if brain_context.get("meta_narrative"):
+            parts.append(f"\n### Overall Context\n{brain_context['meta_narrative']}")
+
+        return "\n".join(parts)

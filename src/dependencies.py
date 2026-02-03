@@ -14,8 +14,10 @@ _worktree_service: Optional["WorktreeService"] = None
 _execution_service: Optional["ExecutionService"] = None
 _indexer_service: Optional["IndexerService"] = None
 _markdown_service: Optional["MarkdownService"] = None
+_ide_integration_service: Optional["IDEIntegrationService"] = None
 _engine: Optional["Engine"] = None
 _transcription_service: Optional["TranscriptionService"] = None
+_gardener: Optional["KnowledgeGardener"] = None
 
 
 async def init_services() -> None:
@@ -23,6 +25,7 @@ async def init_services() -> None:
     global _supabase_client, _embedding_service, _extraction_service
     global _suggestion_service, _worktree_service, _execution_service
     global _indexer_service, _markdown_service, _engine, _transcription_service
+    global _gardener
 
     settings = get_settings()
 
@@ -41,6 +44,8 @@ async def init_services() -> None:
     from src.services.markdown import MarkdownService
     from src.services.engine import Engine
     from src.services.transcription import TranscriptionService
+    from src.services.gardener import KnowledgeGardener
+    from src.services.ide_integration import IDEIntegrationService
 
     _embedding_service = EmbeddingService(settings)
     print("[Dependencies] Embedding service initialized", flush=True)
@@ -56,6 +61,15 @@ async def init_services() -> None:
 
     _markdown_service = MarkdownService()
     print("[Dependencies] Markdown service initialized", flush=True)
+
+    _ide_integration_service = IDEIntegrationService()
+    print("[Dependencies] IDE Integration service initialized", flush=True)
+
+    _gardener = KnowledgeGardener(
+        settings=settings,
+        db=_supabase_client,
+    )
+    print("[Dependencies] Knowledge Gardener initialized", flush=True)
 
     _suggestion_service = SuggestionService(
         settings=settings,
@@ -79,6 +93,7 @@ async def init_services() -> None:
         extraction_service=_extraction_service,
         suggestion_service=_suggestion_service,
         embedding_service=_embedding_service,
+        gardener=_gardener,
     )
     print("[Dependencies] Engine initialized", flush=True)
 
@@ -167,3 +182,17 @@ def get_transcription_service() -> "TranscriptionService":
     if _transcription_service is None:
         raise RuntimeError("Services not initialized")
     return _transcription_service
+
+
+def get_gardener() -> "KnowledgeGardener":
+    """Get the Knowledge Gardener."""
+    if _gardener is None:
+        raise RuntimeError("Services not initialized")
+    return _gardener
+
+
+def get_ide_integration_service() -> "IDEIntegrationService":
+    """Get the IDE Integration service."""
+    if _ide_integration_service is None:
+        raise RuntimeError("Services not initialized")
+    return _ide_integration_service

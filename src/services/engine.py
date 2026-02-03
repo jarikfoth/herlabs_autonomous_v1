@@ -5,18 +5,22 @@ This is the Red Box Engine that:
 2. Detects conversations via similarity grouping
 3. Deduplicates overlapping content
 4. Runs extraction
-5. Generates suggestions
-6. Triggers execution
+5. Syncs to Brain (decisions, insights, tasks)
+6. Triggers Gardener synthesis
+7. Auto-generates suggestions for matched projects
 """
 
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from uuid import UUID
 
 from src.context.org_context import OrgContext
 from src.models.database import SupabaseClient
 from src.models.schemas import Chunk, Conversation, EngineStatus
+
+if TYPE_CHECKING:
+    from src.services.gardener import KnowledgeGardener
 
 # Configuration
 SIMILARITY_THRESHOLD = 0.85
@@ -32,6 +36,7 @@ class Engine:
     - Multiple devices recording same conversation = ONE extraction
     - No race conditions from parallel extractions
     - Deduplication at ingestion, not retrieval
+    - Brain sync via Gardener on cycle complete
     """
 
     def __init__(
@@ -40,11 +45,13 @@ class Engine:
         extraction_service: "ExtractionService",
         suggestion_service: "SuggestionService",
         embedding_service: "EmbeddingService",
+        gardener: "KnowledgeGardener | None" = None,
     ) -> None:
         self.db = db
         self.extraction_service = extraction_service
         self.suggestion_service = suggestion_service
         self.embedding_service = embedding_service
+        self.gardener = gardener
 
         # Per-org tracking
         self._last_run: dict[str, datetime] = {}
@@ -119,30 +126,70 @@ class Engine:
                 merged_text = self.merge_chunks(convo)
                 convo.merged_text = merged_text
 
-                # Extract decisions, tasks, etc.
-                extraction_result = await self.extraction_service.extract(merged_text)
+                # Get attention manifest if gardener is available
+                attention_manifest = None
+                if self.gardener:
+                    try:
+                        state = await self.gardener.get_company_state(effective_org_id)
+                        attention_manifest = self.gardener.get_attention_manifest(state)
+                    except Exception as e:
+                        print(f"[Engine] Failed to get attention manifest: {e}", flush=True)
 
-                # Store decisions in Org Brain
-                for decision in extraction_result.decisions:
-                    await self.db.create_decision(
-                        org_id=effective_org_id,
-                        title=decision.title,
-                        summary=decision.summary,
-                        confidence=decision.confidence.value,
-                        meeting_context=merged_text[:500],  # First 500 chars for context
-                    )
+                # Extract decisions, tasks, etc.
+                extraction_result = await self.extraction_service.extract(
+                    merged_text,
+                    attention_manifest=attention_manifest,
+                )
+
+                # Create a meeting record from this conversation
+                meeting = await self.db.create_meeting(
+                    org_id=effective_org_id,
+                    transcript=merged_text,
+                    title=f"Meeting {convo.start_time.strftime('%Y-%m-%d %H:%M')}",
+                    source_type="real_time",
+                )
+                meeting_id = meeting["id"]
+
+                # Mark the meeting as processed since we're extracting now
+                await self.db.update_meeting(meeting_id, processed=True)
+
+                # Sync to Brain - Store decisions and insights, link tasks to meeting
+                await self._sync_to_brain(
+                    effective_org_id,
+                    extraction_result,
+                    merged_text,
+                    meeting_id=meeting_id,
+                )
 
                 # Create suggestion if we have a target project
                 suggestion = None
                 if project_id and extraction_result.tasks:
-                    suggestion = await self.suggestion_service.generate_suggestion(
+                    # Get brain context if gardener is available
+                    brain_context = None
+                    if self.gardener:
+                        try:
+                            brain_context = await self.gardener.get_brain_context_for_suggestion()
+                        except Exception as e:
+                            print(f"[Engine] Failed to get brain context: {e}", flush=True)
+
+                    suggestion = await self.suggestion_service.generate_suggestion_with_brain_context(
                         org_id=effective_org_id,
                         project_id=project_id,
+                        task_id=None,  # No specific task
                         extraction_result=extraction_result,
                         meeting_transcript=merged_text,
+                        brain_context=brain_context,
                     )
                     if suggestion:
                         suggestions_created.append(suggestion["id"])
+                elif extraction_result.tasks:
+                    # No explicit project_id - try to auto-match tasks to projects
+                    auto_suggestions = await self._auto_match_and_suggest(
+                        effective_org_id,
+                        extraction_result,
+                        merged_text,
+                    )
+                    suggestions_created.extend(auto_suggestions)
 
                 results.append({
                     "chunks": len(convo.chunks),
@@ -159,6 +206,13 @@ class Engine:
             # Update tracking
             self._last_run[effective_org_id] = datetime.now(timezone.utc)
             self._last_run_chunks[effective_org_id] = len(chunks)
+
+            # Trigger Gardener synthesis after processing
+            if self.gardener:
+                try:
+                    await self.gardener.on_engine_cycle_complete(effective_org_id)
+                except Exception as e:
+                    print(f"[Engine] Gardener sync error: {e}", flush=True)
 
             duration_ms = int((datetime.now(timezone.utc) - start_time).total_seconds() * 1000)
 
@@ -375,3 +429,111 @@ class Engine:
             pending_chunks=pending,
             is_running=self._is_running.get(effective_org_id, False),
         )
+
+    async def _sync_to_brain(
+        self,
+        org_id: str,
+        extraction_result: Any,
+        meeting_context: str,
+        meeting_id: str | None = None,
+    ) -> None:
+        """Sync extraction results to the org brain.
+
+        Args:
+            org_id: Organization ID
+            extraction_result: Extraction result with decisions and tasks
+            meeting_context: Full transcript text
+            meeting_id: Optional meeting ID to link tasks to
+        """
+        # Store decisions
+        for decision in extraction_result.decisions:
+            await self.db.create_decision(
+                org_id=org_id,
+                title=decision.title,
+                summary=decision.summary,
+                confidence=decision.confidence.value,
+                meeting_context=meeting_context[:500],
+            )
+
+            # Also store as insight for unified brain queries
+            await self.db.create_insight(
+                org_id=org_id,
+                insight_type="decision",
+                title=decision.title,
+                summary=decision.summary,
+                confidence=decision.confidence.value,
+            )
+
+        # Store tasks as agent tasks, linked to meeting
+        for task in extraction_result.tasks:
+            await self.db.create_agent_task(
+                org_id=org_id,
+                title=task.title,
+                description=task.description,
+                suggested_prompt=None,  # Will be generated when user selects
+                meeting_id=meeting_id,
+            )
+
+        print(f"[Engine] Synced to brain: {len(extraction_result.decisions)} decisions, "
+              f"{len(extraction_result.tasks)} tasks"
+              f"{f' (linked to meeting {meeting_id})' if meeting_id else ''}", flush=True)
+
+    async def _auto_match_and_suggest(
+        self,
+        org_id: str,
+        extraction_result: Any,
+        meeting_context: str,
+    ) -> list[str]:
+        """Auto-match tasks to projects and generate suggestions.
+
+        Returns list of created suggestion IDs.
+        """
+        created_suggestions = []
+
+        for task in extraction_result.tasks:
+            # Find matching projects
+            matches = await self.suggestion_service.match_task_to_projects(
+                org_id=org_id,
+                task_title=task.title,
+                task_description=task.description,
+            )
+
+            # Generate suggestion for high-confidence matches
+            for match in matches:
+                if match["confidence"] >= 0.7:
+                    print(f"[Engine] Auto-matched task '{task.title}' to project '{match['project_name']}' "
+                          f"(confidence: {match['confidence']:.2f})", flush=True)
+
+                    # Get brain context if available
+                    brain_context = None
+                    if self.gardener:
+                        try:
+                            brain_context = await self.gardener.get_brain_context_for_suggestion()
+                        except Exception:
+                            pass
+
+                    # Create a minimal extraction result for this specific task
+                    from src.models.schemas import ExtractionResult
+                    single_task_result = ExtractionResult(
+                        decisions=[],
+                        tasks=[task],
+                        entities=extraction_result.entities,
+                        summary=f"Task: {task.title}",
+                        key_points=[task.description],
+                    )
+
+                    suggestion = await self.suggestion_service.generate_suggestion_with_brain_context(
+                        org_id=org_id,
+                        project_id=match["project_id"],
+                        task_id=None,
+                        extraction_result=single_task_result,
+                        meeting_transcript=meeting_context,
+                        brain_context=brain_context,
+                    )
+
+                    if suggestion:
+                        created_suggestions.append(suggestion["id"])
+                        # Only create one suggestion per task
+                        break
+
+        return created_suggestions
