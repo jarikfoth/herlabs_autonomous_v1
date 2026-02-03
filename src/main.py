@@ -1,10 +1,13 @@
 """Main FastAPI application for the Autonomous Codebase Engine."""
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncGenerator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
 from src.config import get_settings
 from src.dependencies import init_services, shutdown_services
@@ -29,10 +32,10 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # CORS middleware
+    # CORS middleware - allow all origins for local development
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[settings.frontend_url, "http://localhost:3000"],
+        allow_origins=["*"],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -64,6 +67,16 @@ def create_app() -> FastAPI:
             return {"status": "healthy", "database": "connected"}
         except Exception as e:
             return {"status": "unhealthy", "error": str(e)}
+
+    # Serve web UI
+    web_dir = Path(__file__).parent.parent / "web"
+    if web_dir.exists():
+        @app.get("/")
+        async def serve_ui():
+            """Serve the web UI."""
+            return FileResponse(web_dir / "index.html")
+
+        app.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
 
     return app
 
