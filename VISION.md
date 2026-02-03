@@ -1,487 +1,564 @@
-# Autonomous Codebase Engine - Vision & Architecture
+# Intelligence Hub - Vision & Architecture
 
-> An AI system that listens to dev meetings and autonomously prototypes code changes in isolated sandboxes. Humans approve merges, not edits.
-
----
-
-## Core Thesis
-
-**AI can make sense of unstructured dev conversations and translate them into working code.**
-
-The key insight: Instead of extracting individual tasks and applying them chaotically, take the WHOLE transcript and apply it HOLISTICALLY against the full codebase context.
+> Meeting-first code suggestions, enriched by accumulated company brain.
 
 ---
 
-## What We're Building
+## Core Principle: MEETING-FIRST, BRAIN-ENRICHES
+
+**The single meeting is always the primary driver. The brain enriches, it does not drive.**
+
+| Aspect | Ambient | Intelligence Hub |
+|--------|---------|------------------|
+| **Primary driver** | Brain (accumulated context) | Single meeting transcript |
+| **Suggestions come from** | Overall company themes/patterns | Specific meeting tasks |
+| **Brain role** | The source of suggestions | Enrichment layer for suggestions |
+| **User focus** | Dashboard of themes/tensions | Interact with specific meeting |
+| **When suggestions appear** | When brain detects patterns | When user processes a meeting |
+
+**Flow in this app:**
+1. Meeting transcript comes in
+2. Red Box processes (dedup, extraction)
+3. Data feeds into brain (Gardener maintains)
+4. **User interacts with THIS MEETING**
+5. User selects tasks to generate code prompts
+6. Prompts are based on meeting, **enriched by** brain context
+7. Prompts become `.claude/suggestions/` files in project
+
+The brain provides background (past decisions, themes, tensions) but the meeting is always the star.
+
+---
+
+## The Full Flow
 
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        DEV MEETING                               │
-│  "Let's add a dark mode toggle... and refactor the auth..."     │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                     RED BOX ENGINE                               │
-│  Transcribe → Deduplicate → Extract → Store in Brain            │
-│  (Reused from Ambient V2)                                        │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                        ORG BRAIN                                 │
-│                                                                  │
-│  Tacit Knowledge          │  Formalized Knowledge               │
-│  (from meetings)          │  (from codebases)                   │
-│  - Decisions made         │  - Architecture patterns            │
-│  - Team preferences       │  - Existing code                    │
-│  - Themes/tensions        │  - Project structure                │
-│                           │                                      │
-│  ◄────── GARDENER keeps both alive and cross-referenced ──────► │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    SUGGESTION ENGINE                             │
-│                                                                  │
-│  Takes: Transcript + Org Context + Codebase                     │
-│  Produces: HOLISTIC implementation suggestions                   │
-│                                                                  │
-│  "Based on the meeting, here's what should be built..."         │
-│  "This relates to decision X from last week..."                 │
-│  "Affects project Y, recommend new branch..."                   │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    SANDBOX EXECUTION                             │
-│                                                                  │
-│  Each suggestion gets a GIT WORKTREE:                           │
-│                                                                  │
-│  main/                    worktrees/                            │
-│  └── project-a/           ├── suggestion-001/  ← Agent works    │
-│      └── (untouched)      ├── suggestion-002/    here safely    │
-│                           └── suggestion-003/                   │
-│                                                                  │
-│  Agent can "fuck around" without messing up main.               │
-│  Claude Code runs in worktree with full context.                │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    APPROVAL INTERFACE                            │
-│                                                                  │
-│  1. WEB UI: View suggestions, see diffs, approve/reject merges  │
-│                                                                  │
-│  2. IDE INTEGRATION (via .claude/suggestions/):                 │
-│     - Markdown files track all pending suggestions              │
-│     - Any Claude Code session can explain them                  │
-│     - "What suggestions are pending for this project?"          │
-│     - Review changes, understand rationale                      │
-│                                                                  │
-│  Human approves MERGES, not individual edits.                   │
-└─────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         MEETING COMES IN                                     │
+│                                                                              │
+│   • Real-time transcription (WebSocket + Deepgram)                          │
+│   • Or paste/upload transcript                                               │
+│   • This single meeting = THE MAIN CHARACTER                                │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                     RED BOX PROCESSING (from Ambient)                        │
+│                                                                              │
+│   • Conversation detection (group by device + 5-min time proximity)         │
+│   • Multi-device deduplication (0.85 similarity threshold)                  │
+│   • Extract: decisions, tasks, insights, topics, entities, implications     │
+│   • Store in chunks table (append-only, processed=False initially)          │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                          ┌───────────┴───────────┐
+                          │                       │
+                          ▼                       ▼
+┌─────────────────────────────────┐   ┌───────────────────────────────────────┐
+│     BRAIN (Background)          │   │    MEETING VIEW (Primary UI)          │
+│                                 │   │                                        │
+│   Receives meeting data →       │   │    User sees THIS MEETING:             │
+│   Gardener updates:             │   │    • Full transcript                   │
+│   • Themes (active focus)       │   │    • Extracted decisions/tasks         │
+│   • Tensions (conflicts)        │   │    • Detected project links            │
+│   • Trajectory (direction)      │   │                                        │
+│   • Source quality (learned)    │   │    User can:                           │
+│   • Attention manifest          │   │    • Review what was discussed         │
+│                                 │   │    • Select tasks to become prompts    │
+│   (Gardener runs in background) │   │    • Generate code suggestions         │
+└─────────────────────────────────┘   └───────────────────────────────────────┘
+                          │                       │
+                          └───────────┬───────────┘
+                                      │
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    PROMPT GENERATION (Meeting + Brain)                       │
+│                                                                              │
+│   INPUTS:                                                                    │
+│   • Primary: Meeting transcript + extracted tasks (THE MAIN CHARACTER)       │
+│   • Enrichment: Brain context (themes, decisions, tensions)                 │
+│   • Project: README, structure, patterns from linked codebase               │
+│                                                                              │
+│   OUTPUT:                                                                    │
+│   • .claude/suggestions/{id}.md files in project directory                  │
+│   • Full prompt for Claude Code to execute in worktree                      │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                      │
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           IDE EXECUTION                                      │
+│                                                                              │
+│   • Claude Code reads .claude/suggestions/{id}.md                           │
+│   • Executes in isolated worktree (safe sandbox)                            │
+│   • User reviews diff in app                                                │
+│   • Approve → merge to main (ONLY through app)                              │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Components
+## Ambient Infrastructure We Use (Complete Details)
 
-### 1. Recording + Red Box Engine (from Ambient)
+### 1. Ingestion Layer
 
-**What it does:**
-- Mac client records meetings via Deepgram
-- Chunks sent to server with org_id, device_id, timestamp
-- Engine runs every N minutes per org
-- Groups similar chunks (same conversation from multiple devices)
-- Deduplicates overlapping content
-- Runs extraction
+**WebSocket Audio Ingestion:**
+- Client sends binary audio (16-bit PCM, 16kHz)
+- Server uses Deepgram for real-time transcription
+- Returns JSON transcript chunks
 
-**What we reuse:**
-- `services/engine.py` - Core red box logic
-- `services/transcription.py` - Deepgram integration
-- Chunk model and ingestion
-
-### 2. Extraction Pipeline (from Ambient, adapted)
-
-**What we extract for code focus:**
-| Field | Purpose |
-|-------|---------|
-| `decisions` | Technical/architectural decisions |
-| `tasks` | Features to build, bugs to fix, refactors |
-| `entities.projects` | Which codebases are discussed |
-| `entities.people` | Who is responsible |
-| `implications` | What else is affected |
-| `cross_topic_tags` | Related concepts for retrieval |
-
-**What we skip:**
-- News feed events (not needed)
-- Dashboard-specific formatting
-
-**What we add:**
-- Code-specific extraction prompts
-- Feature vs bug vs refactor classification
-- Complexity/scope estimation
-
-### 3. Org Brain (adapted from Ambient)
-
-**Tacit Knowledge (from meetings):**
-```
-decisions       - What was decided and why
-themes          - What the team is focused on
-tensions        - Conflicts, competing priorities
-attention       - What to watch for
-```
-
-**Formalized Knowledge (NEW - from codebases):**
-```
-projects        - Registered codebases (path, repo URL)
-codebase_index  - Key files, patterns, architecture
-project_context - Embeddings of code + docs
-```
-
-**Gardener keeps both alive:**
-- After each session: synthesize new info
-- Cross-reference tacit ↔ formalized
-- Update themes/tensions based on code progress
-- Surface when code contradicts decisions
-
-### 4. Codebase Integration (NEW)
-
-**Onboarding a codebase:**
-1. User adds project: path or GitHub URL
-2. System indexes:
-   - README, docs, architecture files
-   - Key source files (entry points, core modules)
-   - Package.json, pyproject.toml, etc.
-3. Creates embeddings for semantic search
-4. Monitors for changes
-
-**During suggestion generation:**
-1. Identify which project(s) meeting relates to
-2. Retrieve relevant codebase context
-3. Include in Claude Code prompt
-4. Agent has full awareness of existing code
-
-### 5. Sandbox/Worktree System (NEW - Core Innovation)
-
-**The problem:** Agent needs to experiment without breaking things.
-
-**The solution:** Git worktrees.
-
-```bash
-# Project structure
-/projects
-  /my-app              # Main working directory (untouched)
-    /.git              # Shared git directory
-    /src
-    /...
-
-/worktrees
-  /suggestion-001      # Isolated worktree for suggestion 1
-    /src               # Full copy, separate branch
-    /...
-  /suggestion-002      # Another suggestion, another worktree
-    /src
-    /...
-```
-
-**Workflow:**
-```bash
-# 1. New suggestion comes in
-git worktree add /worktrees/suggestion-001 -b suggestion-001
-
-# 2. Claude Code agent works in /worktrees/suggestion-001
-#    Can make any changes, run tests, iterate
-
-# 3. When ready for review, agent commits
-cd /worktrees/suggestion-001
-git add . && git commit -m "Implement dark mode toggle"
-
-# 4. User reviews in UI, approves merge
-cd /projects/my-app
-git merge suggestion-001
-
-# 5. Cleanup
-git worktree remove /worktrees/suggestion-001
-git branch -d suggestion-001
-```
-
-**Benefits:**
-- Agent can't accidentally break main
-- Multiple suggestions can be in-flight simultaneously
-- Standard git merge workflow for approval
-- Easy to discard rejected suggestions
-- Worktrees are lightweight (shared .git)
-
-### 6. Claude Code Integration
-
-**How we invoke Claude Code:**
+**Key Constants:**
 ```python
-import subprocess
-
-def execute_suggestion(suggestion, worktree_path):
-    """Spawn Claude Code to implement a suggestion."""
-
-    prompt = f"""
-    You are implementing this suggestion:
-
-    ## Summary
-    {suggestion.title}
-
-    ## Context from meeting
-    {suggestion.meeting_context}
-
-    ## Org context
-    {suggestion.org_context}
-
-    ## Instructions
-    Implement this holistically. You have access to the full codebase.
-    When done, commit your changes with a clear message.
-    Run tests if available.
-    """
-
-    # Write prompt to file for Claude Code to read
-    prompt_file = f"{worktree_path}/.claude/current_task.md"
-
-    # Spawn Claude Code in worktree directory
-    subprocess.run(
-        ["claude", "--prompt", prompt_file],
-        cwd=worktree_path,
-        capture_output=True
-    )
+KEEPALIVE_INTERVAL = 15        # seconds
+SEGMENT_FLUSH_INTERVAL = 30    # seconds
+MAX_SEGMENTS_IN_MEMORY = 50
+SEGMENT_SAVE_MAX_RETRIES = 3
 ```
 
-**Alternative: Claude Code SDK** (if available)
-- More programmatic control
-- Better error handling
-- Streaming output
-
-### 7. IDE Integration via Markdown
-
-**Structure in each project:**
-```
-.claude/
-  suggestions/
-    index.md              # Overview of all suggestions
-    suggestion-001.md     # Full details
-    suggestion-002.md
+**Chunk Storage:**
+```python
+Chunk {
+  id: UUID
+  org_id: UUID              # Multi-tenant isolation
+  device_id: UUID           # Which device captured this
+  timestamp: datetime       # When spoken
+  text: str                 # Transcribed text
+  processed: bool = False   # Processed by Engine?
+  created_at: datetime
+}
 ```
 
-**index.md example:**
+**Device ID Generation:**
+```python
+device_id = uuid5(NAMESPACE_DNS, f"web.ambient.{user_id}")
+```
+
+---
+
+### 2. Red Box Engine (Unified Processing)
+
+The Engine runs every 5 minutes per org and processes all unprocessed chunks.
+
+**Key Constants:**
+```python
+SIMILARITY_THRESHOLD = 0.85      # For text deduplication
+TIME_PROXIMITY_MINUTES = 5       # For conversation grouping
+DEFAULT_WINDOW_MINUTES = 5       # Processing window
+```
+
+**`process_window()` - Main Flow:**
+
+```
+Step 1: Fetch unprocessed chunks
+  → Query: chunks WHERE org_id=X AND processed=False AND timestamp >= (now - 5 min)
+
+Step 2: Conversation Detection
+  → Group by device_id + time proximity (5 min window)
+  → Result: Conversation { chunks[], device_ids[], time_range }
+
+Step 3: Merge Chunks (Deduplication)
+  → Sort by timestamp
+  → Detect overlapping text at boundaries (min 20 chars)
+  → Skip if similarity >= 0.85 (duplicate)
+  → Join remaining into single text
+
+Step 4: Extract via Claude Haiku
+  → Augmented with attention manifest
+  → Outputs: topics, decisions, insights, tasks, entities, implications
+
+Step 5: Sync to Brain (NO recording_id - org-level only)
+  → Create Decision/Topic/Insight nodes
+  → Create Concept nodes for cross-topic tags
+  → Create recording entry for UI
+
+Step 6: Mark chunks as processed=True
+
+Step 7: Trigger Gardener
+  → gardener_service.on_engine_cycle_complete(org_id)
+```
+
+**Conversation Detection Algorithm:**
+```python
+For each device_id in chunks:
+  Sort device's chunks by timestamp
+  For each chunk:
+    If time_diff from last <= TIME_PROXIMITY_MINUTES (5 min):
+      Add to current conversation
+    Else:
+      Save current conversation
+      Start new conversation
+```
+
+**Multi-Device Deduplication:**
+```python
+For each chunk in conversation:
+  if similarity(chunk.text, last_text) >= 0.85:
+    SKIP (duplicate from another device)
+  elif overlap = find_overlap(last_text, chunk.text, min_chars=20):
+    APPEND chunk.text[len(overlap):]  # Deduplicated portion only
+  else:
+    APPEND chunk.text  # New content
+```
+
+---
+
+### 3. Extraction Pipeline (Claude Haiku)
+
+**Configuration:**
+```python
+EXTRACTION_CHUNK_SIZE = 200      # Segments per chunk
+EXTRACTION_OVERLAP = 20          # Overlap for context continuity
+MAX_TRANSCRIPT_CHARS = 50000     # ~12K tokens
+DEDUP_SIMILARITY_THRESHOLD = 0.85
+MODEL = "claude-3-5-haiku-20241022"
+```
+
+**What Gets Extracted:**
+```json
+{
+  "topics": [
+    {
+      "start_segment_id": "seg-001",
+      "end_segment_id": "seg-015",
+      "label": "Architecture Discussion"
+    }
+  ],
+  "decisions": [
+    {
+      "title": "Use PostgreSQL for database",
+      "summary": "Team decided to use PostgreSQL over MongoDB due to...",
+      "confidence": "high|medium|low",
+      "segment_ids": ["seg-002", "seg-003"]
+    }
+  ],
+  "insights": [
+    {
+      "title": "Team concerned about timeline",
+      "summary": "Multiple mentions of Q1 deadline pressure...",
+      "type": "insight",
+      "confidence": "medium",
+      "segment_ids": [...]
+    }
+  ],
+  "tasks": [
+    {
+      "title": "Add user authentication",
+      "description": "Implement JWT-based auth flow",
+      "suggested_prompt": "Add JWT authentication to the FastAPI backend...",
+      "segment_ids": [...],
+      "assignee": null|"person name"
+    }
+  ],
+  "entities": {
+    "people": ["Alice", "Bob"],
+    "projects": ["ProjectX"],
+    "dates": ["next quarter"]
+  },
+  "implications": [
+    {
+      "source": "PostgreSQL decision",
+      "affects": ["deployment", "schema design"],
+      "relationship": "blocks|enables|changes|informs",
+      "segment_ids": [...]
+    }
+  ],
+  "cross_topic_tags": ["scalability", "infrastructure"]
+}
+```
+
+**Chunked Extraction (for long transcripts):**
+```python
+if len(segments) > 200:
+  # Split into overlapping chunks
+  for i in range(0, len(segments), 200 - 20):
+    chunk = segments[i:i + 200]
+    extract(chunk)
+  # Merge results, deduplicate by title similarity >= 0.85
+```
+
+**Attention Manifest Augmentation:**
+Before extraction, the system prompt includes:
+```
+CURRENT FOCUS (from company intelligence):
+- Watch for: [top 5 active themes]
+- Actively tracking: [3 critical tensions]
+- Pay special attention to: [key people/projects]
+- De-prioritize: [resolved themes]
+
+SOURCE-SPECIFIC GUIDANCE (for this source type):
+- This source excels at: [high-reliability categories]
+- Be skeptical about: [low-reliability categories]
+```
+
+---
+
+### 4. Gardener Synthesis (Brain Intelligence Layer)
+
+The Gardener maintains `CompanyState` - the org's accumulated intelligence.
+
+**CompanyState Structure:**
+```python
+CompanyState {
+  # Current understanding
+  active_themes: list[Theme]          # What company is focused on
+  open_tensions: list[Tension]        # Conflicting signals
+  trajectory: Trajectory              # accelerating|steady|pivoting|decelerating|uncertain
+
+  # Entities
+  key_people: dict[str, PersonContext]
+  active_projects: dict[str, ProjectContext]
+
+  # Temporal
+  recent_shifts: list[Shift]          # What changed recently
+  predictions: list[Prediction]       # What might happen
+
+  # Meta
+  confidence: float (0-1)
+  synthesis_history: list[SynthesisEvent]
+  meta_narrative: str                 # One-sentence summary
+
+  # Attention
+  attention_manifest: AttentionManifest
+
+  # Crystallized knowledge
+  facts: list[CompanyFact]
+
+  # Learned reliability
+  source_quality_profiles: dict[str, SourceQualityProfile]
+}
+```
+
+**Theme Structure:**
+```python
+Theme {
+  id: str
+  label: str                          # e.g., "Q1 launch"
+  summary: str
+  evidence: list[str]                 # Recording/decision IDs
+  first_detected: datetime
+  last_reinforced: datetime
+  confidence: float (0-1)
+  related_tensions: list[str]
+  status: "active"|"emerging"|"fading"|"resolved"
+}
+```
+
+**Tension Structure:**
+```python
+Tension {
+  id: str
+  description: str                    # e.g., "scope vs timeline"
+  signals: list[TensionSignal]        # Evidence
+  severity: "low"|"medium"|"high"|"critical"
+  status: "active"|"monitoring"|"resolved"
+  first_detected: datetime
+  related_themes: list[str]
+  potential_resolution: str | None
+}
+```
+
+**Attention Manifest:**
+```python
+AttentionManifest {
+  watch_for: list[str]                # Topics to track
+  tracking_tensions: list[str]        # Active tension IDs
+  deprioritize: list[str]             # Topics to ignore
+  entities_of_interest: list[str]     # People/projects to follow
+  blind_spots: list[str]              # Gaps in knowledge
+  source_guidance: dict[str, SourceGuidance]
+}
+```
+
+**Synthesis Strategies:**
+```python
+# Incremental (default, fast): Update existing state with new data
+# Full (periodic, deep): Rebuild state from scratch
+# Reflection interval: Every 5 recordings
+```
+
+**Source Quality Learning (Bayesian):**
+```python
+decay_factor = 0.95
+learning_rate = 0.1 * (decay_factor ^ min(signal_count, 50))
+target = 1.0 if positive else 0.0
+
+profile.base_reliability += learning_rate * (target - profile.base_reliability)
+profile.base_reliability = clamp(0.1, 0.95)
+
+# EMA for trend
+alpha = 0.3
+profile.recency_trend = alpha * signal_value + (1 - alpha) * profile.recency_trend
+```
+
+**Confidence Modulation:**
+```python
+# Geometric mean balances extraction confidence with source reliability
+modulated = sqrt(extraction_confidence * source_reliability)
+
+# Cold start penalty (< 10 signals)
+if signal_count < 10:
+  cold_start_factor = 0.7 + 0.3 * (signal_count / 10)
+  modulated *= cold_start_factor
+```
+
+---
+
+### 5. Multi-Tenant Isolation (OrgContext)
+
+**Request-scoped org_id via Python contextvars:**
+```python
+# Set on WebSocket connection or API request
+OrgContext.set(org_id)
+
+# All database queries automatically filtered
+_org_filter(query, table_name)
+```
+
+**Org-scoped tables:**
+- recordings, topics, insights, agent_tasks, speakers
+- conversations, news_feed_items, feedback, gardener_events, chunks
+
+**CompanyState per org:**
+- Stored in Supabase keyed by `organization_id`
+- Separate synthesis, attention manifests, source quality profiles
+
+---
+
+## What Brain Provides (Enrichment for Meeting-Based Suggestions)
+
+When generating prompts from a meeting task, the brain adds:
+
+**1. Past Decisions**
+- "Note: Last month we decided to use PostgreSQL, not MongoDB"
+- "Relevant: Team agreed on REST over GraphQL"
+
+**2. Active Themes**
+- "Context: The team is focused on 'Q1 launch' - prioritize accordingly"
+- "Theme: 'API redesign' is active - consider alignment"
+
+**3. Known Tensions**
+- "Tension: There's ongoing debate about 'scope vs timeline'"
+- "Watch out: Previous discussions showed concern about performance"
+
+**4. Entity Context**
+- "Note: Sarah mentioned this same feature last week"
+- "Context: This project was discussed in 3 previous meetings"
+
+---
+
+## User Interaction Model
+
+### Step 1: Meeting Input
+User records or pastes a meeting transcript.
+
+### Step 2: Processing
+Red Box processes:
+- Deduplicates overlapping audio from multiple devices
+- Extracts decisions, tasks, insights
+- Updates the brain in background (Gardener synthesis)
+
+### Step 3: Meeting View (PRIMARY UI)
+User sees **this specific meeting** with:
+- Full transcript
+- Extracted items (decisions, tasks, insights)
+- Detected links to projects
+
+### Step 4: Task Selection
+User reviews tasks from the meeting and can:
+- Click "Generate Prompt" on specific tasks
+- The task becomes a code suggestion
+
+### Step 5: Prompt Generation
+App generates prompt **for this task** enriched by brain:
+
 ```markdown
-# Pending Suggestions
+# Implement user authentication
 
-## Active
-- [suggestion-001](./suggestion-001.md) - Add dark mode toggle
-- [suggestion-002](./suggestion-002.md) - Refactor auth module
+> From meeting on 2024-01-15
 
-## Recently Merged
-- suggestion-000 - Initial setup (merged 2024-01-15)
-```
+## What was discussed in this meeting
+[Relevant transcript excerpt]
 
-**suggestion-001.md example:**
-```markdown
-# Suggestion: Add dark mode toggle
+## Brain Context (enrichment from past meetings)
+- Past decision: "Use JWT tokens" (from Dec meeting)
+- Theme: "Security focus" is active
+- Tension: "Move fast vs thorough testing"
 
-**Status:** In Progress
-**Branch:** suggestion-001
-**Worktree:** /worktrees/suggestion-001
-**Created:** 2024-01-20
-**From Meeting:** 2024-01-20 standup
-
-## Summary
-Add a dark mode toggle to the settings page.
-
-## Meeting Context
-> "We should add dark mode, users keep asking for it"
-> "Put it in settings, make it persist to localStorage"
-
-## Org Context
-- Team prefers Tailwind for styling
-- Previous decision: use CSS variables for theming
+## Project Context
+[README excerpt, relevant files]
 
 ## Implementation Plan
-1. Add CSS variables for dark theme colors
-2. Create ThemeToggle component
-3. Add to settings page
-4. Persist preference to localStorage
-
-## Current Status
-Agent is implementing step 2...
-
-## How to Review
-```bash
-cd /worktrees/suggestion-001
-git diff main
-```
+[Generated based on meeting + brain]
 ```
 
-**Benefits:**
-- Any Claude Code session can read these files
-- User asks: "What suggestions are pending?" → Claude reads index.md
-- User asks: "Explain suggestion 001" → Claude reads suggestion-001.md
-- Full transparency without leaving IDE
+### Step 6: Execution
+User clicks "Execute" → Claude Code runs in worktree.
 
-### 8. Approval UI
-
-**Simple web interface:**
-- List of pending suggestions
-- For each: summary, diff preview, meeting context
-- Actions: Approve (merge), Reject (delete worktree), Request changes
-
-**NOT approving individual edits:**
-- Too cumbersome
-- Agent iterates in sandbox until ready
-- Human reviews final result, approves merge
+### Step 7: Approval (App Only)
+User reviews diff in app → approves → merged to main.
 
 ---
 
-## Data Model
+## Key Architecture Decisions
 
-```sql
--- Org brain
-CREATE TABLE orgs (
-  id UUID PRIMARY KEY,
-  name TEXT,
-  created_at TIMESTAMPTZ
-);
+### 1. Brain is Background, Not Primary
+- Gardener synthesis runs after each Engine cycle
+- CompanyState maintains themes/tensions
+- But user interacts with individual meetings, not the brain dashboard
 
-CREATE TABLE decisions (
-  id UUID PRIMARY KEY,
-  org_id UUID REFERENCES orgs(id),
-  title TEXT,
-  summary TEXT,
-  context TEXT,
-  confidence TEXT,
-  meeting_id UUID,
-  created_at TIMESTAMPTZ
-);
+### 2. No Recording ID in Brain Writes
+- Engine writes to brain at org-level only
+- Decisions/insights not tied to specific recordings
+- Enables cross-meeting intelligence without recording dependency
 
-CREATE TABLE themes (
-  id UUID PRIMARY KEY,
-  org_id UUID REFERENCES orgs(id),
-  label TEXT,
-  status TEXT,  -- active, emerging, fading
-  updated_at TIMESTAMPTZ
-);
+### 3. Worktrees for Isolation
+- Each suggestion gets its own git worktree
+- Agent can experiment freely without breaking main
+- Merges only via app approval endpoint
 
--- Projects
-CREATE TABLE projects (
-  id UUID PRIMARY KEY,
-  org_id UUID REFERENCES orgs(id),
-  name TEXT,
-  path TEXT,  -- Local path
-  repo_url TEXT,  -- GitHub URL (optional)
-  description TEXT,
-  indexed_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ
-);
-
--- Suggestions
-CREATE TABLE suggestions (
-  id UUID PRIMARY KEY,
-  org_id UUID REFERENCES orgs(id),
-  project_id UUID REFERENCES projects(id),
-  meeting_id UUID,
-  title TEXT,
-  summary TEXT,
-  plan TEXT,
-  meeting_context TEXT,
-  org_context TEXT,
-  branch_name TEXT,
-  worktree_path TEXT,
-  status TEXT,  -- pending, in_progress, ready, approved, rejected
-  created_at TIMESTAMPTZ,
-  updated_at TIMESTAMPTZ
-);
-
-CREATE TABLE executions (
-  id UUID PRIMARY KEY,
-  suggestion_id UUID REFERENCES suggestions(id),
-  status TEXT,  -- running, completed, failed
-  logs TEXT,
-  commit_sha TEXT,
-  started_at TIMESTAMPTZ,
-  completed_at TIMESTAMPTZ
-);
-
--- Embeddings for retrieval
-CREATE TABLE embeddings (
-  id UUID PRIMARY KEY,
-  org_id UUID REFERENCES orgs(id),
-  source_type TEXT,  -- decision, meeting, codebase
-  source_id UUID,
-  content TEXT,
-  embedding vector(1536),
-  created_at TIMESTAMPTZ
-);
-```
+### 4. Attention Manifest Feedback Loop
+- Extraction → Synthesis → Attention Manifest → Extraction
+- Creates virtuous learning cycle
+- Source quality learned over time
 
 ---
 
-## Build Plan
+## Database Schema Summary
 
-### Phase 1: Foundation
-- [ ] Project setup (FastAPI, Supabase)
-- [ ] Basic data model (orgs, projects, suggestions)
-- [ ] Project registration (add local path)
-- [ ] Basic codebase indexing
+**Ingestion:**
+- `chunks` - Raw transcript fragments (append-only)
 
-### Phase 2: Transcript → Suggestion
-- [ ] Transcript input (paste for MVP)
-- [ ] Extraction pipeline (adapt from ambient)
-- [ ] Suggestion generation (Claude)
-- [ ] Store suggestions in DB
+**Brain:**
+- `company_state` - Serialized CompanyState per org
+- `insights` - Extracted decisions/insights
+- `agent_tasks` - Actionable tasks with suggested prompts
+- `gardener_events` - Event queue for processing
 
-### Phase 3: Sandbox Execution
-- [ ] Worktree management (create, list, remove)
-- [ ] Claude Code integration (subprocess)
-- [ ] Execution tracking
-- [ ] Markdown file generation for IDE
+**Projects:**
+- `projects` - Registered codebases (local path or GitHub URL)
+- `org_project_links` - Links with keywords for auto-matching
 
-### Phase 4: Approval Flow
-- [ ] Basic web UI (list suggestions)
-- [ ] Diff preview
-- [ ] Approve/reject actions
-- [ ] Merge automation
+**Suggestions:**
+- `suggestions` - Generated code suggestions with brain context
+- `executions` - Execution tracking (running/completed/failed)
 
-### Phase 5: Org Brain
-- [ ] Decision/theme storage
-- [ ] Embedding generation
-- [ ] Context retrieval for suggestions
-- [ ] Gardener synthesis (simplified)
-
-### Phase 6: Full Loop
-- [ ] Recording integration (Deepgram)
-- [ ] Red box engine
-- [ ] Multi-device deduplication
-- [ ] Continuous operation
-
----
-
-## Open Questions
-
-1. **Multi-project suggestions**: When meeting discusses multiple projects, how to split?
-2. **Conflict resolution**: When suggestion conflicts with concurrent manual changes?
-3. **Agent iteration**: How many rounds should agent iterate before marking "ready"?
-4. **Test requirements**: Should we require tests pass before allowing approval?
+**Embeddings:**
+- `embeddings` - Vector store (1536 dimensions via OpenAI)
 
 ---
 
 ## Success Criteria
 
 **MVP works when:**
-1. Paste a meeting transcript
-2. System suggests code changes for the right project
-3. Agent implements in isolated worktree
-4. User can see suggestion in IDE via markdown
-5. User approves, code merges cleanly
-6. Project has new working feature
+1. Record/paste a meeting transcript
+2. See extracted decisions and tasks
+3. Select task → generate code prompt with brain context
+4. Prompt written to `.claude/suggestions/`
+5. Claude Code executes in worktree
+6. User approves via app → code merged
 
 **v1 works when:**
-1. Recording happens automatically (Mac client)
-2. Multiple devices in same meeting deduplicate correctly
-3. Org context informs suggestions ("we decided X last week")
-4. Multiple projects managed simultaneously
-5. Continuous operation without manual intervention
+1. Real-time recording via WebSocket
+2. Multi-device deduplication works
+3. Brain enriches suggestions with past decisions
+4. Multiple projects managed
+5. Source quality learned over time
+6. Deployable on Railway
